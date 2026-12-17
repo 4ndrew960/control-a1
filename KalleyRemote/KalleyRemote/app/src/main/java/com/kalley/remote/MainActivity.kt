@@ -1,14 +1,14 @@
 package com.kalley.remote
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
@@ -27,22 +28,17 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
@@ -187,30 +183,47 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val haptic = LocalHapticFeedback.current
     fun key(c: Int) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.key(c) }
     var text by remember { mutableStateOf("") }
+    var pendingVoiceText by remember { mutableStateOf("") }
     var editingLayout by remember { mutableStateOf(false) }
     var showTouchpad by remember { mutableStateOf(false) }
     var selectedSettings by remember { mutableStateOf<String?>(null) }
     var channelMode by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            vm.startVoice()
-        } else {
-            vm.showStatus("Se necesita permiso de micrófono para usar el asistente.")
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val recognized = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (result.resultCode == android.app.Activity.RESULT_OK && recognized.isNotEmpty()) {
+            if (vm.textFieldActive) {
+                text = recognized
+                vm.showStatus("Voz reconocida. Revisa y envía el texto a la TV.")
+            } else {
+                pendingVoiceText = recognized
+                vm.showStatus("Voz reconocida: $recognized. La TV debe tener un campo de texto activo.")
+            }
+        } else if (result.resultCode == android.app.Activity.RESULT_OK) {
+            vm.showStatus("No se reconoció voz. Inténtalo otra vez.")
         }
     }
 
-    fun toggleVoice() {
-        if (vm.voiceActive) {
-            vm.stopVoice()
-        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            vm.startVoice()
-        } else {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    fun startVoiceRecognition() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-CO")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-CO")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Habla para escribir en la TV")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        }
+        try {
+            speechLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            vm.showStatus("No hay un servicio de reconocimiento de voz disponible en este dispositivo.")
         }
     }
 
@@ -325,9 +338,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
                         }
                     }
                     IconButton(onClick = { showTouchpad = true }, enabled = vm.connected) {
-                        Text("□", color = palette.accent, fontSize = 25.sp)
+                        Image(
+                            painterResource(R.drawable.ic_touchpad),
+                            contentDescription = "Panel táctil",
+                            modifier = Modifier.size(44.dp)
+                        )
                     }
-                    RoundBtn("⏻", 48.dp, palette, StatusRed) { key(KeyEvent.KEYCODE_POWER) }
+                    SpriteButton(R.drawable.ic_power, 52.dp, "Encendido") { key(KeyEvent.KEYCODE_POWER) }
                 }
             }
             if (vm.status.isNotBlank()) Text(vm.status, color = Color(0xFFFFB454), fontSize = 13.sp)
@@ -363,11 +380,14 @@ fun RemoteScreen(vm: RemoteViewModel) {
                     }
                     if ("text" in visibleIds) {
                         RemoteActionButton(
-                            if (vm.voiceActive) "Detener" else "Voz",
-                            if (vm.voiceActive) "■" else "🎙",
+                            "Voz",
+                            "🎙",
                             palette,
                             emphasized = true,
-                            onClick = { toggleVoice() }
+                            onClick = {
+                                if (vm.connected) startVoiceRecognition()
+                                else vm.showStatus("Conecta con la TV antes de dictar.")
+                            }
                         )
                     }
                     if ("volume" in visibleIds) {
@@ -397,13 +417,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                    RoundBtn("⏮", 52.dp, palette) { key(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
-                                    RoundBtn("⏸", 64.dp, palette, palette.accent) { key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
-                                    RoundBtn("⏭", 52.dp, palette) { key(KeyEvent.KEYCODE_MEDIA_NEXT) }
+                                    SpriteButton(R.drawable.ic_media_previous, 56.dp, "Anterior") { key(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+                                    SpriteButton(R.drawable.ic_media_pause, 72.dp, "Pausa") { key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                                    SpriteButton(R.drawable.ic_media_next, 56.dp, "Siguiente") { key(KeyEvent.KEYCODE_MEDIA_NEXT) }
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                    RoundBtn("⏪", 52.dp, palette) { key(KeyEvent.KEYCODE_MEDIA_REWIND) }
-                                    RoundBtn("⏩", 52.dp, palette) { key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) }
+                                    SpriteButton(R.drawable.ic_media_rewind, 56.dp, "Retroceder") { key(KeyEvent.KEYCODE_MEDIA_REWIND) }
+                                    SpriteButton(R.drawable.ic_media_forward, 56.dp, "Avanzar") { key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) }
                                 }
                             }
                         }
@@ -431,6 +451,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 LaunchedEffect(vm.textFieldActive) {
                     focusRequester.requestFocus()
                     keyboard?.show()
+                }
+                LaunchedEffect(vm.textFieldActive, pendingVoiceText) {
+                    if (vm.textFieldActive && pendingVoiceText.isNotEmpty()) {
+                        text = pendingVoiceText
+                        pendingVoiceText = ""
+                        vm.showStatus("Voz reconocida. Revisa y envía el texto a la TV.")
+                    }
                 }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -555,7 +582,7 @@ private fun TouchpadScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            Text("□", color = palette.accent, fontSize = 26.sp)
+            Image(painterResource(R.drawable.ic_touchpad), "Panel táctil", Modifier.size(44.dp))
         }
         Text("Desliza para navegar · toca para seleccionar", color = palette.secondary)
         var dragX by remember { mutableFloatStateOf(0f) }
@@ -609,11 +636,26 @@ private fun RemoteActionButton(
     emphasized: Boolean = false,
     onClick: () -> Unit
 ) {
+    val sprite = when (glyph) {
+        "↶" -> R.drawable.ic_back
+        "⌂" -> R.drawable.ic_home
+        "🎙" -> R.drawable.ic_microphone
+        "⇥" -> R.drawable.ic_input
+        "⚙" -> R.drawable.ic_settings
+        else -> null
+    }
     Column(
-        Modifier.width(62.dp).clickable(onClick = onClick),
+        Modifier.width(66.dp).clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        if (sprite != null) {
+        Image(
+            painterResource(sprite),
+            contentDescription = label,
+            modifier = Modifier.size(if (emphasized) 70.dp else 64.dp)
+        )
+        } else {
         Box(
             Modifier.size(if (emphasized) 64.dp else 56.dp)
                 .clip(if (emphasized) CircleShape else RoundedCornerShape(16.dp))
@@ -627,6 +669,7 @@ private fun RemoteActionButton(
         ) {
             Text(glyph, color = if (emphasized) palette.accent else palette.foreground, fontSize = 25.sp)
         }
+        }
         Text(label, color = palette.secondary, fontSize = 10.sp, maxLines = 1)
     }
 }
@@ -634,29 +677,23 @@ private fun RemoteActionButton(
 @Composable
 private fun ShortcutTile(shortcut: RemoteShortcut, palette: RemotePalette, onClick: () -> Unit) {
     val brand = when (shortcut.id) {
-        "netflix" -> "N"
-        "youtube" -> "▶"
-        "disney" -> "Disney+"
-        "prime" -> "prime"
-        "spotify" -> "●"
-        else -> shortcut.label.take(1)
-    }
-    val color = when (shortcut.id) {
-        "netflix", "youtube" -> Color(0xFFFF3347)
-        "spotify" -> Color(0xFF35D07F)
-        "prime" -> Color(0xFF45B8E8)
-        else -> palette.foreground
+        "youtube" -> R.drawable.ic_youtube
+        "disney" -> R.drawable.ic_disney
+        "prime" -> R.drawable.ic_prime_video
+        "spotify" -> R.drawable.ic_spotify
+        else -> null
     }
     Surface(
-        modifier = Modifier.width(76.dp).height(66.dp).clickable(onClick = onClick),
+        modifier = Modifier.width(80.dp).height(72.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, palette.secondary.copy(alpha = 0.3f)),
         shadowElevation = 4.dp
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(brand, color = color, fontSize = if (brand.length > 4) 14.sp else 22.sp, fontWeight = FontWeight.Bold)
-            Text(shortcut.label, color = palette.secondary, fontSize = 9.sp, maxLines = 1)
+        if (brand != null) {
+            Image(painterResource(brand), contentDescription = shortcut.label, modifier = Modifier.fillMaxSize().padding(3.dp))
+        } else {
+            Text(shortcut.label, color = palette.foreground, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -745,26 +782,45 @@ fun DPad(palette: RemotePalette, onKey: (Int) -> Unit) {
             .border(2.dp, palette.secondary.copy(alpha = 0.3f), CircleShape),
         Alignment.Center
     ) {
-        Arrow(Icons.Default.KeyboardArrowUp, Alignment.TopCenter, palette) { onKey(KeyEvent.KEYCODE_DPAD_UP) }
-        Arrow(Icons.Default.KeyboardArrowDown, Alignment.BottomCenter, palette) { onKey(KeyEvent.KEYCODE_DPAD_DOWN) }
-        Arrow(Icons.Default.KeyboardArrowLeft, Alignment.CenterStart, palette) { onKey(KeyEvent.KEYCODE_DPAD_LEFT) }
-        Arrow(Icons.Default.KeyboardArrowRight, Alignment.CenterEnd, palette) { onKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        SpriteArrow(R.drawable.ic_dpad_up, Alignment.TopCenter, 132.dp, 100.dp, onKey = { onKey(KeyEvent.KEYCODE_DPAD_UP) })
+        SpriteArrow(R.drawable.ic_dpad_down, Alignment.BottomCenter, 132.dp, 92.dp, onKey = { onKey(KeyEvent.KEYCODE_DPAD_DOWN) })
+        SpriteArrow(R.drawable.ic_dpad_left, Alignment.CenterStart, 88.dp, 156.dp, onKey = { onKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+        SpriteArrow(R.drawable.ic_dpad_right, Alignment.CenterEnd, 88.dp, 156.dp, onKey = { onKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
         Box(
-            Modifier.size(96.dp).clip(CircleShape)
-                .background(Brush.linearGradient(listOf(palette.accent, Color(0xFF7657E8))))
-                .border(3.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                .clickable { onKey(KeyEvent.KEYCODE_DPAD_CENTER) },
+            Modifier.size(98.dp).clickable { onKey(KeyEvent.KEYCODE_DPAD_CENTER) },
             Alignment.Center
-        ) { Text("OK", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+        ) {
+            Image(
+                painterResource(R.drawable.ic_dpad_ok),
+                "Aceptar",
+                Modifier.fillMaxSize().clip(CircleShape)
+            )
+        }
     }
 }
 
 @Composable
-fun BoxScope.Arrow(icon: ImageVector, al: Alignment, palette: RemotePalette, onClick: () -> Unit) {
-    Box(
-        Modifier.align(al).padding(8.dp).size(64.dp).clip(CircleShape).clickable(onClick = onClick),
-        Alignment.Center
-    ) { Icon(icon, null, tint = palette.accent, modifier = Modifier.size(40.dp)) }
+fun BoxScope.SpriteArrow(
+    sprite: Int,
+    alignment: Alignment,
+    width: Dp,
+    height: Dp,
+    onKey: () -> Unit
+) {
+    Image(
+        painterResource(sprite),
+        contentDescription = null,
+        modifier = Modifier.align(alignment).size(width, height).clickable(onClick = onKey)
+    )
+}
+
+@Composable
+private fun SpriteButton(sprite: Int, size: Dp, description: String, onClick: () -> Unit) {
+    Image(
+        painterResource(sprite),
+        contentDescription = description,
+        modifier = Modifier.size(size).clickable(onClick = onClick)
+    )
 }
 
 @Composable
@@ -802,15 +858,11 @@ fun Rocker(label: String, up: () -> Unit, down: () -> Unit, palette: RemotePalet
             .border(1.dp, palette.secondary.copy(alpha = 0.32f), RoundedCornerShape(38.dp)),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(Modifier.fillMaxWidth().weight(1f).clickable(onClick = up), Alignment.Center) {
-            Text("+", color = palette.foreground, fontSize = 30.sp)
-        }
+        SpriteButton(R.drawable.ic_volume_up, 70.dp, "Subir volumen", up)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("◖", color = palette.secondary, fontSize = 14.sp)
             Text(label, color = palette.secondary, fontSize = 10.sp)
         }
-        Box(Modifier.fillMaxWidth().weight(1f).clickable(onClick = down), Alignment.Center) {
-            Text("−", color = palette.foreground, fontSize = 30.sp)
-        }
+        SpriteButton(R.drawable.ic_volume_down, 70.dp, "Bajar volumen", down)
     }
 }
