@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -252,7 +251,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 placeholder = { Text("Escribir en la TV") }, modifier = Modifier.weight(1f)
             )
             IconButton(onClick = { listen() }, enabled = !listening) {
-                Icon(Icons.Default.Mic, contentDescription = "Dictar texto")
+                Text("🎙", fontSize = 22.sp)
             }
             Button(onClick = { vm.text(text + "\n"); text = "" }) { Text("Enviar") }
             OutlinedButton(onClick = { key(KeyEvent.KEYCODE_DEL) }) { Text("⌫") }
