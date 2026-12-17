@@ -82,7 +82,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         RemoteShortcut("youtube", "YouTube", "https://www.youtube.com"),
         RemoteShortcut("netflix", "Netflix", "https://www.netflix.com/title"),
         RemoteShortcut("prime", "Prime Video", "https://app.primevideo.com"),
-        RemoteShortcut("disney", "Disney+", "https://www.disneyplus.com")
+        RemoteShortcut("disney", "Disney+", "https://www.disneyplus.com"),
+        RemoteShortcut("spotify", "Spotify", "https://open.spotify.com")
     )
     val visibleShortcuts = mutableStateListOf<RemoteShortcut>().apply {
         val saved = prefs.getStringSet("shortcuts", null)
@@ -98,6 +99,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     var connected by mutableStateOf(false)
         private set
     var voiceActive by mutableStateOf(false)
+        private set
+    var textFieldActive by mutableStateOf(false)
         private set
     var tvName by mutableStateOf(prefs.getString("name", "") ?: "")
         private set
@@ -187,10 +190,18 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 stopVoice()
                 client?.close()
-                val c = TvClient(host, getApplication()) { connected = false }
+                val c = TvClient(
+                    host,
+                    getApplication(),
+                    onClosed = { connected = false },
+                    onTextFieldChanged = { active ->
+                        viewModelScope.launch(Dispatchers.Main) { textFieldActive = active }
+                    }
+                )
                 c.connect()
                 client = c
                 connected = true
+                textFieldActive = false
                 status = ""
                 screen = Screen.REMOTE
             } catch (e: Exception) {
@@ -207,6 +218,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         client?.close()
         client = null
         connected = false
+        textFieldActive = false
         status = ""
         screen = Screen.PICK
     }
@@ -276,7 +288,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (minimum <= 0) throw IllegalStateException("No se pudo inicializar el micrófono.")
                 val activeRecorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     8000,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -293,13 +305,34 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     voiceActive = true
                     status = "Asistente escuchando…"
                 }
-                val buffer = ByteArray(4096)
+                val buffer = ByteArray(8192)
+                var speechDetected = false
+                var silentFrames = 0
+                var framesWithoutSpeech = 0
                 while (currentCoroutineContext().isActive) {
                     val count = activeRecorder.read(buffer, 0, buffer.size)
                     if (!currentCoroutineContext().isActive) break
                     if (count < 0) throw IllegalStateException("No se pudo leer el micrófono ($count).")
                     if (count > 0) {
                         activeClient.sendVoiceSamples(buffer.copyOf(count))
+                        var energy = 0L
+                        var sampleCount = 0
+                        var index = 0
+                        while (index + 1 < count) {
+                            val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort().toInt()
+                            energy += sample.toLong() * sample
+                            sampleCount++
+                            index += 2
+                        }
+                        val rms = if (sampleCount == 0) 0.0 else kotlin.math.sqrt(energy.toDouble() / sampleCount)
+                        framesWithoutSpeech++
+                        if (rms > 450) {
+                            speechDetected = true
+                            silentFrames = 0
+                        } else if (speechDetected) {
+                            silentFrames++
+                        }
+                        if ((speechDetected && silentFrames >= 8) || (!speechDetected && framesWithoutSpeech >= 64)) break
                     }
                 }
             } catch (e: Exception) {

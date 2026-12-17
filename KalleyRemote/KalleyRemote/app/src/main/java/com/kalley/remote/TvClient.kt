@@ -9,7 +9,12 @@ import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
 /** Conexión de control remoto con Android TV (puerto 6466). */
-class TvClient(private val host: String, private val context: Context, private val onClosed: () -> Unit) {
+class TvClient(
+    private val host: String,
+    private val context: Context,
+    private val onClosed: () -> Unit,
+    private val onTextFieldChanged: (Boolean) -> Unit
+) {
     private var sock: SSLSocket? = null
     private val writer = Executors.newSingleThreadExecutor()
     private val ready = CountDownLatch(1)
@@ -19,6 +24,7 @@ class TvClient(private val host: String, private val context: Context, private v
     @Volatile private var imeCounter = 0L
     @Volatile private var imeFieldCounter = 0L
     @Volatile private var imeStatusReceived = false
+    @Volatile private var imeFieldActive = false
     @Volatile private var voiceSessionId: Long? = null
     private var voiceReady: CountDownLatch? = null
     @Volatile private var supportedFeatures = 0L
@@ -59,7 +65,7 @@ class TvClient(private val host: String, private val context: Context, private v
                             msg(2) {
                                 varint(3, 1)
                                 str(4, "1")
-                                str(5, "com.kalley.remote")
+                                str(5, "atvremote")
                                 str(6, "1.0.0")
                             }
                         }
@@ -77,7 +83,15 @@ class TvClient(private val host: String, private val context: Context, private v
                 m.blobs.containsKey(20) -> {
                     val ime = PbReader(m.blobs[20]!!)
                     ime.blobs[1]?.let { imeCounter = PbReader(it).ints[1] ?: imeCounter }
-                    ime.blobs[2]?.let { imeFieldCounter = PbReader(it).ints[1] ?: imeFieldCounter }
+                    ime.blobs[2]?.let {
+                        val fieldCounter = PbReader(it).ints[1]
+                        if (fieldCounter != null) {
+                            imeStatusReceived = true
+                            imeFieldCounter = fieldCounter
+                            imeFieldActive = true
+                            onTextFieldChanged(true)
+                        }
+                    }
                 }
                 m.blobs.containsKey(21) -> {
                     val batch = PbReader(m.blobs[21]!!)
@@ -87,7 +101,11 @@ class TvClient(private val host: String, private val context: Context, private v
                 m.blobs.containsKey(22) -> {
                     imeStatusReceived = true
                     val request = PbReader(m.blobs[22]!!)
-                    request.blobs[2]?.let { imeFieldCounter = PbReader(it).ints[1] ?: imeFieldCounter }
+                    request.blobs[2]?.let {
+                        imeFieldCounter = PbReader(it).ints[1] ?: imeFieldCounter
+                        imeFieldActive = true
+                        onTextFieldChanged(true)
+                    }
                 }
                 m.blobs.containsKey(30) -> {
                     val sessionId = PbReader(m.blobs[30]!!).ints[1] ?: continue
@@ -110,19 +128,21 @@ class TvClient(private val host: String, private val context: Context, private v
         } catch (_: Exception) {}
     }
 
-    fun key(code: Int, direction: Int = 3) =
+    fun key(code: Int, direction: Int = 3) {
+        if (code == KeyEvent.KEYCODE_BACK) {
+            imeFieldActive = false
+            onTextFieldChanged(false)
+        }
         send { msg(10) { varint(1, code.toLong()); varint(2, direction.toLong()) } }
+    }
 
     fun launch(link: String) = send { msg(90) { str(1, link) } }
 
     fun text(value: String): Boolean {
         if (value.isBlank()) return false
-        val imeAvailable = (supportedFeatures and FEATURE_IME) != 0L
-        if (imeAvailable && (imeStatusReceived || value.any { keyForCharacter(it) == null })) {
-            sendImeText(value)
-            return true
-        }
-        return sendAsKeyEvents(value)
+        if ((supportedFeatures and FEATURE_IME) == 0L || !imeStatusReceived || !imeFieldActive) return false
+        sendImeText(value)
+        return true
     }
 
     private fun sendImeText(value: String) {
@@ -140,39 +160,6 @@ class TvClient(private val host: String, private val context: Context, private v
                     }
                 }
             }
-        }
-    }
-
-    private fun sendAsKeyEvents(value: String): Boolean {
-        val keys = value.map { keyForCharacter(it) ?: return false }
-        keys.forEach { (code, shifted) ->
-            if (shifted) key(KeyEvent.KEYCODE_SHIFT_LEFT, 1)
-            key(code)
-            if (shifted) key(KeyEvent.KEYCODE_SHIFT_LEFT, 2)
-        }
-        return true
-    }
-
-    private fun keyForCharacter(character: Char): Pair<Int, Boolean>? {
-        if (character in 'a'..'z') return (KeyEvent.KEYCODE_A + character.code - 'a'.code) to false
-        if (character in 'A'..'Z') return (KeyEvent.KEYCODE_A + character.code - 'A'.code) to true
-        if (character in '0'..'9') return (KeyEvent.KEYCODE_0 + character.code - '0'.code) to false
-        return when (character) {
-            ' ' -> KeyEvent.KEYCODE_SPACE to false
-            '.' -> KeyEvent.KEYCODE_PERIOD to false
-            ',' -> KeyEvent.KEYCODE_COMMA to false
-            '-' -> KeyEvent.KEYCODE_MINUS to false
-            '_' -> KeyEvent.KEYCODE_MINUS to true
-            '/' -> KeyEvent.KEYCODE_SLASH to false
-            '?' -> KeyEvent.KEYCODE_SLASH to true
-            '@' -> KeyEvent.KEYCODE_AT to false
-            '!' -> KeyEvent.KEYCODE_1 to true
-            ':' -> KeyEvent.KEYCODE_SEMICOLON to true
-            '\'' -> KeyEvent.KEYCODE_APOSTROPHE to false
-            '"' -> KeyEvent.KEYCODE_APOSTROPHE to true
-            '(' -> KeyEvent.KEYCODE_9 to true
-            ')' -> KeyEvent.KEYCODE_0 to true
-            else -> null
         }
     }
 
