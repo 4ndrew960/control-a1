@@ -1,12 +1,7 @@
 package com.kalley.remote
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,7 +24,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -152,42 +146,24 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val haptic = LocalHapticFeedback.current
     fun key(c: Int) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.key(c) }
     var text by remember { mutableStateOf("") }
-    var voiceStatus by remember { mutableStateOf("") }
-    var listening by remember { mutableStateOf(false) }
+    var editingShortcuts by remember { mutableStateOf(false) }
+    var channelMode by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val speechRecognizer = remember(context) {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            SpeechRecognizer.createSpeechRecognizer(context)
-        } else {
-            null
-        }
-    }
-    DisposableEffect(speechRecognizer) {
-        onDispose { speechRecognizer?.destroy() }
-    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            voiceStatus = ""
-            listening = true
-            startVoiceRecognition(speechRecognizer, { text = it }, { voiceStatus = it }) {
-                listening = false
-            }
+            vm.startVoice()
         } else {
-            voiceStatus = "Se necesita permiso de micrófono para dictar."
+            vm.showStatus("Se necesita permiso de micrófono para usar el asistente.")
         }
     }
 
-    fun listen() {
-        if (speechRecognizer == null) {
-            voiceStatus = "El reconocimiento de voz no está disponible en este dispositivo."
+    fun toggleVoice() {
+        if (vm.voiceActive) {
+            vm.stopVoice()
         } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            listening = true
-            voiceStatus = ""
-            startVoiceRecognition(speechRecognizer, { text = it }, { voiceStatus = it }) {
-                listening = false
-            }
+            vm.startVoice()
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -208,26 +184,35 @@ fun RemoteScreen(vm: RemoteViewModel) {
             TextButton(onClick = { vm.disconnect() }) { Text("Cambiar") }
             RoundBtn("⏻", 52.dp, RED) { key(KeyEvent.KEYCODE_POWER) }
         }
+        if (vm.status.isNotBlank()) Text(vm.status, color = Color(0xFFFFB454), fontSize = 13.sp)
         if (!vm.connected) {
             Button(onClick = { vm.connectRemote() }, enabled = !vm.busy) { Text("Desconectado · Reconectar") }
         }
 
-        DPad { key(it) }
+        TextButton(onClick = { channelMode = !channelMode }) {
+            Text(if (channelMode) "Flechas: canales (toca para navegar)" else "Flechas: navegar (toca para canales)")
+        }
+        DPad {
+            when {
+                channelMode && it == KeyEvent.KEYCODE_DPAD_UP -> key(KeyEvent.KEYCODE_CHANNEL_UP)
+                channelMode && it == KeyEvent.KEYCODE_DPAD_DOWN -> key(KeyEvent.KEYCODE_CHANNEL_DOWN)
+                else -> key(it)
+            }
+        }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             IconBtn(Icons.AutoMirrored.Filled.ArrowBack) { key(KeyEvent.KEYCODE_BACK) }
             IconBtn(Icons.Default.Home) { key(KeyEvent.KEYCODE_HOME) }
-            IconBtn(Icons.Default.Menu) { key(KeyEvent.KEYCODE_MENU) }
+            RoundBtn("⚙", 64.dp) { editingShortcuts = true }
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             Rocker("VOL", { key(KeyEvent.KEYCODE_VOLUME_UP) }, { key(KeyEvent.KEYCODE_VOLUME_DOWN) })
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillBtn("Silencio", 104.dp) { key(KeyEvent.KEYCODE_VOLUME_MUTE) }
                 PillBtn("Entrada", 104.dp) { key(KeyEvent.KEYCODE_TV_INPUT) }
-                PillBtn("Ajustes", 104.dp) { key(KeyEvent.KEYCODE_SETTINGS) }
+                PillBtn("Ajustes TV", 104.dp) { key(KeyEvent.KEYCODE_SETTINGS) }
             }
-            Rocker("CH", { key(KeyEvent.KEYCODE_CHANNEL_UP) }, { key(KeyEvent.KEYCODE_CHANNEL_DOWN) })
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -239,10 +224,10 @@ fun RemoteScreen(vm: RemoteViewModel) {
         }
 
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PillBtn("YouTube", 100.dp) { vm.launch("https://www.youtube.com") }
-            PillBtn("Netflix", 100.dp) { vm.launch("https://www.netflix.com/title") }
-            PillBtn("Prime Video", 110.dp) { vm.launch("https://app.primevideo.com") }
-            PillBtn("Disney+", 100.dp) { vm.launch("https://www.disneyplus.com") }
+            vm.visibleShortcuts.forEach { shortcut ->
+                val width = if (shortcut.label.length > 10) 118.dp else 100.dp
+                PillBtn(shortcut.label, width) { vm.launch(shortcut.link) }
+            }
         }
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -250,75 +235,36 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 value = text, onValueChange = { text = it }, singleLine = true,
                 placeholder = { Text("Escribir en la TV") }, modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { listen() }, enabled = !listening) {
-                Text("🎙", fontSize = 22.sp)
+            IconButton(onClick = { toggleVoice() }, enabled = vm.connected) {
+                Text(if (vm.voiceActive) "■" else "🎙", fontSize = 22.sp)
             }
-            Button(onClick = { vm.text(text + "\n"); text = "" }) { Text("Enviar") }
+            Button(onClick = { vm.text(text); text = "" }, enabled = text.isNotBlank() && vm.connected) { Text("Enviar") }
             OutlinedButton(onClick = { key(KeyEvent.KEYCODE_DEL) }) { Text("⌫") }
         }
-        if (voiceStatus.isNotBlank()) {
-            Text(voiceStatus, color = Color.LightGray, fontSize = 13.sp)
-        }
-    }
-}
-
-private fun startVoiceRecognition(
-    recognizer: SpeechRecognizer?,
-    onText: (String) -> Unit,
-    onStatus: (String) -> Unit,
-    onFinished: () -> Unit
-) {
-    if (recognizer == null) {
-        onStatus("El reconocimiento de voz no está disponible en este dispositivo.")
-        onFinished()
-        return
     }
 
-    recognizer.setRecognitionListener(object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) { onStatus("Escuchando…") }
-        override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onError(error: Int) {
-            onStatus(
-                when (error) {
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No se detectó voz. Inténtalo otra vez."
-                    SpeechRecognizer.ERROR_NO_MATCH -> "No entendí lo que dijiste. Inténtalo otra vez."
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Falta permiso para usar el micrófono."
-                    else -> "No se pudo reconocer la voz. Inténtalo otra vez."
+    if (editingShortcuts) {
+        AlertDialog(
+            onDismissRequest = { editingShortcuts = false },
+            title = { Text("Accesos directos") },
+            text = {
+                Column {
+                    Text("Elige qué aplicaciones mostrar en el control.")
+                    vm.allShortcuts.forEach { shortcut ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = vm.visibleShortcuts.any { it.id == shortcut.id },
+                                onCheckedChange = { vm.toggleShortcut(shortcut) }
+                            )
+                            Text(shortcut.label)
+                        }
+                    }
                 }
-            )
-            onFinished()
-        }
-        override fun onResults(results: Bundle?) {
-            val spokenText = results
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                .orEmpty()
-            if (spokenText.isNotBlank()) {
-                onText(spokenText)
-                onStatus("Texto reconocido. Pulsa Enviar para escribirlo en la TV.")
-            } else {
-                onStatus("No se reconoció texto. Inténtalo otra vez.")
+            },
+            confirmButton = {
+                TextButton(onClick = { editingShortcuts = false }) { Text("Listo") }
             }
-            onFinished()
-        }
-        override fun onPartialResults(partialResults: Bundle?) {}
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-    })
-
-    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-ES")
-        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-    }
-    try {
-        recognizer.startListening(intent)
-    } catch (e: Exception) {
-        onStatus("No se pudo iniciar el micrófono: ${e.message ?: e.javaClass.simpleName}")
-        onFinished()
+        )
     }
 }
 
