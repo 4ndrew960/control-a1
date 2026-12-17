@@ -1,0 +1,10 @@
+KALLEY REMOTE - control remoto para Android TV
+
+OPCION A (sin comandos, usando GitHub):
+1. Crea un repositorio nuevo en github.com
+2. "Add file > Upload files" y arrastra TODO el contenido de esta carpeta (incluida .github)
+3. Pestaña "Actions" > espera ~5 min a que termine "Build APK"
+4. Entra a esa ejecucion > "Artifacts" > descarga KalleyRemote-APK > instala el APK
+
+OPCION B (Android Studio):
+Abre esta carpeta con Android Studio y usa Build > Build APK(s).
