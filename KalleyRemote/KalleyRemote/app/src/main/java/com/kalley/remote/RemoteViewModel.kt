@@ -293,11 +293,34 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     voiceActive = true
                     status = "Asistente escuchando…"
                 }
-                val buffer = ByteArray(20 * 1024)
+                val buffer = ByteArray(4096)
+                var speechDetected = false
+                var silentFrames = 0
+                var totalFrames = 0
                 while (currentCoroutineContext().isActive) {
                     val count = activeRecorder.read(buffer, 0, buffer.size)
                     if (count < 0) throw IllegalStateException("No se pudo leer el micrófono ($count).")
-                    if (count > 0) activeClient.sendVoiceSamples(buffer.copyOf(count))
+                    if (count > 0) {
+                        totalFrames++
+                        var energy = 0L
+                        var sampleCount = 0
+                        var index = 0
+                        while (index + 1 < count) {
+                            val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort().toInt()
+                            energy += sample.toLong() * sample
+                            sampleCount++
+                            index += 2
+                        }
+                        val rms = if (sampleCount == 0) 0.0 else kotlin.math.sqrt(energy.toDouble() / sampleCount)
+                        if (rms > 600) {
+                            speechDetected = true
+                            silentFrames = 0
+                        } else if (speechDetected) {
+                            silentFrames++
+                        }
+                        activeClient.sendVoiceSamples(buffer.copyOf(count))
+                        if ((speechDetected && silentFrames >= 5) || (!speechDetected && totalFrames >= 40)) break
+                    }
                 }
             } catch (e: Exception) {
                 if (e !is kotlinx.coroutines.CancellationException) {
