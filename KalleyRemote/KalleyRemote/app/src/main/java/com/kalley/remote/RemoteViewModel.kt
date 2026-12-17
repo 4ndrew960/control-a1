@@ -13,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 data class RemoteShortcut(val id: String, val label: String, val link: String)
-data class RemoteSection(val id: String, val title: String)
 data class RemotePalette(
     val id: String,
     val title: String,
@@ -29,21 +28,6 @@ enum class Screen { PICK, CODE, REMOTE }
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("kalley", Context.MODE_PRIVATE)
-    val allSections = listOf(
-        RemoteSection("navigation", "Navegación"),
-        RemoteSection("system", "Atrás e Inicio"),
-        RemoteSection("volume", "Volumen y TV"),
-        RemoteSection("media", "Reproductor"),
-        RemoteSection("shortcuts", "Accesos directos"),
-        RemoteSection("text", "Texto y voz")
-    )
-    val visibleSections = mutableStateListOf<RemoteSection>().apply {
-        val saved = prefs.getString("section_order", null)
-        val ordered = saved?.split(",")?.mapNotNull { id -> allSections.find { it.id == id } }
-        addAll(ordered.orEmpty() + allSections.filter { section -> ordered?.none { it.id == section.id } != false })
-        val hidden = prefs.getStringSet("hidden_sections", emptySet()).orEmpty()
-        removeAll { it.id in hidden }
-    }
     val palettes = listOf(
         RemotePalette(
             "midnight", "Azul noche", Color(0xFF080F1D), Color(0xFF172338), Color(0xFF58A6FF),
@@ -89,8 +73,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false)
         private set
     var connected by mutableStateOf(false)
-        private set
-    var textFieldActive by mutableStateOf(false)
         private set
     var tvName by mutableStateOf(prefs.getString("name", "") ?: "")
         private set
@@ -177,18 +159,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             status = "Conectando…"
             try {
                 client?.close()
-                val c = TvClient(
-                    host,
-                    getApplication(),
-                    onClosed = { connected = false },
-                    onTextFieldChanged = { active ->
-                        viewModelScope.launch(Dispatchers.Main) { textFieldActive = active }
-                    }
-                )
+                val c = TvClient(host, getApplication()) { connected = false }
                 c.connect()
                 client = c
                 connected = true
-                textFieldActive = false
                 status = ""
                 screen = Screen.REMOTE
             } catch (e: Exception) {
@@ -204,15 +178,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         client?.close()
         client = null
         connected = false
-        textFieldActive = false
         status = ""
         screen = Screen.PICK
     }
 
     fun key(code: Int) { client?.key(code) }
     fun launch(link: String) { client?.launch(link) }
-    fun text(s: String): Boolean = client?.text(s) ?: false
-
     fun toggleShortcut(shortcut: RemoteShortcut) {
         if (visibleShortcuts.any { it.id == shortcut.id }) {
             visibleShortcuts.removeAll { it.id == shortcut.id }
@@ -220,35 +191,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             visibleShortcuts.add(shortcut)
         }
         prefs.edit().putStringSet("shortcuts", visibleShortcuts.map { it.id }.toSet()).apply()
-    }
-
-    fun toggleSection(section: RemoteSection) {
-        if (visibleSections.any { it.id == section.id }) {
-            visibleSections.removeAll { it.id == section.id }
-        } else {
-            val savedOrder = prefs.getString("section_order", null)?.split(",").orEmpty()
-            val index = savedOrder.indexOf(section.id).takeIf { it >= 0 }?.coerceAtMost(visibleSections.size)
-                ?: visibleSections.size
-            visibleSections.add(index, section)
-        }
-        persistSections()
-    }
-
-    fun moveSection(section: RemoteSection, direction: Int) {
-        val index = visibleSections.indexOfFirst { it.id == section.id }
-        val target = index + direction
-        if (index < 0 || target !in visibleSections.indices) return
-        val item = visibleSections.removeAt(index)
-        visibleSections.add(target, item)
-        persistSections()
-    }
-
-    private fun persistSections() {
-        val hidden = allSections.filter { section -> visibleSections.none { it.id == section.id } }.map { it.id }.toSet()
-        prefs.edit()
-            .putString("section_order", visibleSections.joinToString(",") { it.id })
-            .putStringSet("hidden_sections", hidden)
-            .apply()
     }
 
     fun selectPalette(palette: RemotePalette) {
