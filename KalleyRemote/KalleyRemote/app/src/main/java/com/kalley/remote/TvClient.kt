@@ -1,5 +1,6 @@
 package com.kalley.remote
 
+import android.content.Context
 import android.view.KeyEvent
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -8,7 +9,7 @@ import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
 /** Conexión de control remoto con Android TV (puerto 6466). */
-class TvClient(private val host: String, private val onClosed: () -> Unit) {
+class TvClient(private val host: String, private val context: Context, private val onClosed: () -> Unit) {
     private var sock: SSLSocket? = null
     private val writer = Executors.newSingleThreadExecutor()
     private val ready = CountDownLatch(1)
@@ -16,7 +17,7 @@ class TvClient(private val host: String, private val onClosed: () -> Unit) {
     @Volatile private var closed = false
 
     fun connect() {
-        val s = Tls.socket(host, 6466)
+        val s = Tls.socket(context, host, 6466)
         sock = s
         thread(isDaemon = true) {
             try { loop(s) } catch (_: Exception) {} finally { close() }

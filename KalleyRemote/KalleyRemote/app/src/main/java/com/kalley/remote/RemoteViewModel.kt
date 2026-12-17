@@ -66,7 +66,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             busy = true
             status = "Conectando con la TV…"
             try {
-                val p = Pairing(host)
+                val p = Pairing(getApplication(), host)
                 p.start()
                 pairing = p
                 status = ""
@@ -109,7 +109,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             status = "Conectando…"
             try {
                 client?.close()
-                val c = TvClient(host) { connected = false }
+                val c = TvClient(host, getApplication()) { connected = false }
                 c.connect()
                 client = c
                 connected = true
