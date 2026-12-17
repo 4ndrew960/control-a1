@@ -12,7 +12,7 @@ class Pairing(private val host: String) {
     fun start() {
         sock = Tls.socket(host, 6467)
         sock.soTimeout = 20000
-        exchange { msg(10) { str(1, "androidtvremote2"); str(2, "Kalley Remote") } }
+        exchange { msg(10) { str(1, "atvremote"); str(2, "Kalley Remote") } }
         exchange { msg(20) { msg(1) { varint(1, 3); varint(2, 6) }; varint(3, 1) } }
         exchange { msg(30) { msg(1) { varint(1, 3); varint(2, 6) }; varint(2, 1) } }
         // En este punto la TV ya muestra el código en pantalla.

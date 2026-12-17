@@ -19,7 +19,7 @@ import javax.security.auth.x500.X500Principal
 
 /** Certificado de cliente propio (guardado en el Keystore del teléfono) + conexión TLS a la TV. */
 object Tls {
-    private const val ALIAS = "kalley_remote_key_v2"
+    private const val ALIAS = "kalley_remote_key_v3"
 
     private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
@@ -28,8 +28,17 @@ object Tls {
         val now = System.currentTimeMillis()
         val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
             .setKeySize(2048)
-            .setDigests(KeyProperties.DIGEST_SHA256)
-            .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+            .setDigests(
+                KeyProperties.DIGEST_NONE,
+                KeyProperties.DIGEST_SHA1,
+                KeyProperties.DIGEST_SHA256,
+                KeyProperties.DIGEST_SHA384,
+                KeyProperties.DIGEST_SHA512
+            )
+            .setSignaturePaddings(
+                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
+                KeyProperties.SIGNATURE_PADDING_RSA_PSS
+            )
             .setCertificateSubject(X500Principal("CN=Kalley Remote"))
             .setCertificateSerialNumber(BigInteger.valueOf(now))
             .setCertificateNotBefore(Date(now - 86_400_000L))
@@ -49,8 +58,10 @@ object Tls {
         ensureKey()
         val ks = store()
         val km = object : X509KeyManager {
-            override fun getClientAliases(k: String?, i: Array<out Principal>?) = arrayOf(ALIAS)
-            override fun chooseClientAlias(k: Array<out String>?, i: Array<out Principal>?, s: Socket?) = ALIAS
+            override fun getClientAliases(k: String?, i: Array<out Principal>?): Array<String>? =
+                if (k?.contains("RSA", ignoreCase = true) == true) arrayOf(ALIAS) else null
+            override fun chooseClientAlias(k: Array<out String>?, i: Array<out Principal>?, s: Socket?) =
+                k?.firstOrNull { it.contains("RSA", ignoreCase = true) }?.let { ALIAS }
             override fun getServerAliases(k: String?, i: Array<out Principal>?): Array<String>? = null
             override fun chooseServerAlias(k: String?, i: Array<out Principal>?, s: Socket?): String? = null
             override fun getCertificateChain(a: String?) = arrayOf(ks.getCertificate(ALIAS) as X509Certificate)
@@ -65,7 +76,6 @@ object Tls {
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(arrayOf(km), arrayOf(tm), null)
         val s = ctx.socketFactory.createSocket() as SSLSocket
-        s.enabledProtocols = arrayOf("TLSv1.2")
         s.connect(InetSocketAddress(host, port), 5000)
         s.startHandshake()
         return s
