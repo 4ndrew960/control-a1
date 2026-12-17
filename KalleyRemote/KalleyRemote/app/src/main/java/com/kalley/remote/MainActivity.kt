@@ -1,9 +1,18 @@
 package com.kalley.remote
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,6 +29,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -142,6 +153,46 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val haptic = LocalHapticFeedback.current
     fun key(c: Int) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.key(c) }
     var text by remember { mutableStateOf("") }
+    var voiceStatus by remember { mutableStateOf("") }
+    var listening by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val speechRecognizer = remember(context) {
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(speechRecognizer) {
+        onDispose { speechRecognizer?.destroy() }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceStatus = ""
+            listening = true
+            startVoiceRecognition(speechRecognizer, { text = it }, { voiceStatus = it }) {
+                listening = false
+            }
+        } else {
+            voiceStatus = "Se necesita permiso de micrófono para dictar."
+        }
+    }
+
+    fun listen() {
+        if (speechRecognizer == null) {
+            voiceStatus = "El reconocimiento de voz no está disponible en este dispositivo."
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            listening = true
+            voiceStatus = ""
+            startVoiceRecognition(speechRecognizer, { text = it }, { voiceStatus = it }) {
+                listening = false
+            }
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -200,9 +251,75 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 value = text, onValueChange = { text = it }, singleLine = true,
                 placeholder = { Text("Escribir en la TV") }, modifier = Modifier.weight(1f)
             )
+            IconButton(onClick = { listen() }, enabled = !listening) {
+                Icon(Icons.Default.Mic, contentDescription = "Dictar texto")
+            }
             Button(onClick = { vm.text(text + "\n"); text = "" }) { Text("Enviar") }
             OutlinedButton(onClick = { key(KeyEvent.KEYCODE_DEL) }) { Text("⌫") }
         }
+        if (voiceStatus.isNotBlank()) {
+            Text(voiceStatus, color = Color.LightGray, fontSize = 13.sp)
+        }
+    }
+}
+
+private fun startVoiceRecognition(
+    recognizer: SpeechRecognizer?,
+    onText: (String) -> Unit,
+    onStatus: (String) -> Unit,
+    onFinished: () -> Unit
+) {
+    if (recognizer == null) {
+        onStatus("El reconocimiento de voz no está disponible en este dispositivo.")
+        onFinished()
+        return
+    }
+
+    recognizer.setRecognitionListener(object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) { onStatus("Escuchando…") }
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onError(error: Int) {
+            onStatus(
+                when (error) {
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No se detectó voz. Inténtalo otra vez."
+                    SpeechRecognizer.ERROR_NO_MATCH -> "No entendí lo que dijiste. Inténtalo otra vez."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Falta permiso para usar el micrófono."
+                    else -> "No se pudo reconocer la voz. Inténtalo otra vez."
+                }
+            )
+            onFinished()
+        }
+        override fun onResults(results: Bundle?) {
+            val spokenText = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                .orEmpty()
+            if (spokenText.isNotBlank()) {
+                onText(spokenText)
+                onStatus("Texto reconocido. Pulsa Enviar para escribirlo en la TV.")
+            } else {
+                onStatus("No se reconoció texto. Inténtalo otra vez.")
+            }
+            onFinished()
+        }
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+    })
+
+    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-ES")
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+    }
+    try {
+        recognizer.startListening(intent)
+    } catch (e: Exception) {
+        onStatus("No se pudo iniciar el micrófono: ${e.message ?: e.javaClass.simpleName}")
+        onFinished()
     }
 }
 
