@@ -54,8 +54,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
     val palettes = listOf(
         RemotePalette(
-            "midnight", "Azul noche", Color(0xFFF3F6FB), Color(0xFFFFFFFF), Color(0xFF16345C),
-            Color(0xFF17263C), Color(0xFF607086), light = true
+            "midnight", "Azul noche", Color(0xFF080F1D), Color(0xFF172338), Color(0xFF58A6FF),
+            Color(0xFFF5F7FB), Color(0xFFB8C5D8)
         ),
         RemotePalette(
             "ocean", "Océano", Color(0xFF071A2E), Color(0xFF102A45), Color(0xFF44B5D9),
@@ -213,7 +213,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun key(code: Int) { client?.key(code) }
     fun launch(link: String) { client?.launch(link) }
-    fun text(s: String) { client?.text(s) }
+    fun text(s: String): Boolean = client?.text(s) ?: false
 
     fun toggleShortcut(shortcut: RemoteShortcut) {
         if (visibleShortcuts.any { it.id == shortcut.id }) {
@@ -276,7 +276,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (minimum <= 0) throw IllegalStateException("No se pudo inicializar el micrófono.")
                 val activeRecorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
                     8000,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -294,32 +294,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     status = "Asistente escuchando…"
                 }
                 val buffer = ByteArray(4096)
-                var speechDetected = false
-                var silentFrames = 0
-                var totalFrames = 0
                 while (currentCoroutineContext().isActive) {
                     val count = activeRecorder.read(buffer, 0, buffer.size)
+                    if (!currentCoroutineContext().isActive) break
                     if (count < 0) throw IllegalStateException("No se pudo leer el micrófono ($count).")
                     if (count > 0) {
-                        totalFrames++
-                        var energy = 0L
-                        var sampleCount = 0
-                        var index = 0
-                        while (index + 1 < count) {
-                            val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort().toInt()
-                            energy += sample.toLong() * sample
-                            sampleCount++
-                            index += 2
-                        }
-                        val rms = if (sampleCount == 0) 0.0 else kotlin.math.sqrt(energy.toDouble() / sampleCount)
-                        if (rms > 600) {
-                            speechDetected = true
-                            silentFrames = 0
-                        } else if (speechDetected) {
-                            silentFrames++
-                        }
                         activeClient.sendVoiceSamples(buffer.copyOf(count))
-                        if ((speechDetected && silentFrames >= 5) || (!speechDetected && totalFrames >= 40)) break
                     }
                 }
             } catch (e: Exception) {

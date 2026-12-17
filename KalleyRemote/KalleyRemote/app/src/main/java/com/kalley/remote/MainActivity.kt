@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
@@ -51,8 +52,8 @@ import kotlinx.coroutines.launch
 
 private val LocalRemotePalette = staticCompositionLocalOf {
     RemotePalette(
-        "midnight", "Azul noche", Color(0xFFF3F6FB), Color.White, Color(0xFF16345C),
-        Color(0xFF17263C), Color(0xFF607086), light = true
+        "midnight", "Azul noche", Color(0xFF080F1D), Color(0xFF172338), Color(0xFF58A6FF),
+        Color(0xFFF5F7FB), Color(0xFFB8C5D8)
     )
 }
 private val StatusRed = Color(0xFFE5484D)
@@ -180,6 +181,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
     fun key(c: Int) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.key(c) }
     var text by remember { mutableStateOf("") }
     var editingLayout by remember { mutableStateOf(false) }
+    var showTouchpad by remember { mutableStateOf(false) }
     var selectedSettings by remember { mutableStateOf<String?>(null) }
     var channelMode by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -207,6 +209,14 @@ fun RemoteScreen(vm: RemoteViewModel) {
 
     if (editingLayout) {
         LayoutEditor(vm, onBack = { editingLayout = false })
+        return
+    }
+    if (showTouchpad) {
+        TouchpadScreen(
+            palette = palette,
+            onBack = { showTouchpad = false },
+            onKey = ::key
+        )
         return
     }
 
@@ -290,6 +300,9 @@ fun RemoteScreen(vm: RemoteViewModel) {
                     vm.tvName.ifBlank { "Mi TV" }, color = palette.foreground, fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = { showTouchpad = true }, enabled = vm.connected) {
+                    Text("□", color = palette.accent, fontSize = 26.sp)
+                }
                 TextButton(onClick = { vm.disconnect() }) { Text("Cambiar") }
                 RoundBtn("⏻", 48.dp, palette, StatusRed) { key(KeyEvent.KEYCODE_POWER) }
             }
@@ -361,9 +374,12 @@ fun RemoteScreen(vm: RemoteViewModel) {
                         }
                         Button(
                             onClick = {
-                                vm.text(text)
-                                text = ""
-                                vm.showStatus("Texto enviado; la TV debe tener un campo de texto seleccionado.")
+                                if (vm.text(text)) {
+                                    text = ""
+                                    vm.showStatus("Texto enviado. Si no aparece, selecciona primero un campo de texto en la TV.")
+                                } else {
+                                    vm.showStatus("No se pudo enviar ese texto. Selecciona un campo de texto en la TV e inténtalo de nuevo.")
+                                }
                             },
                             enabled = text.isNotBlank() && vm.connected
                         ) { Text("Enviar") }
@@ -431,6 +447,72 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 TextButton(onClick = { selectedSettings = null }) { Text("Listo") }
             }
         )
+    }
+}
+
+@Composable
+private fun TouchpadScreen(
+    palette: RemotePalette,
+    onBack: () -> Unit,
+    onKey: (Int) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().background(palette.background).padding(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Volver") }
+            Text(
+                "Panel táctil",
+                color = palette.foreground,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Text("□", color = palette.accent, fontSize = 26.sp)
+        }
+        Text("Desliza para navegar · toca para seleccionar", color = palette.secondary)
+        var dragX by remember { mutableFloatStateOf(0f) }
+        var dragY by remember { mutableFloatStateOf(0f) }
+        Box(
+            Modifier.fillMaxWidth().weight(1f)
+                .clip(RoundedCornerShape(32.dp))
+                .background(palette.surface)
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { dragX = 0f; dragY = 0f },
+                        onDragEnd = { dragX = 0f; dragY = 0f },
+                        onDragCancel = { dragX = 0f; dragY = 0f }
+                    ) { change, amount ->
+                        change.consume()
+                        dragX += amount.x
+                        dragY += amount.y
+                        val threshold = 42.dp.toPx()
+                        if (kotlin.math.abs(dragX) >= kotlin.math.abs(dragY) && kotlin.math.abs(dragX) >= threshold) {
+                            onKey(if (dragX > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+                            dragX = 0f
+                            dragY = 0f
+                        } else if (kotlin.math.abs(dragY) >= threshold) {
+                            onKey(if (dragY > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP)
+                            dragX = 0f
+                            dragY = 0f
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onKey(KeyEvent.KEYCODE_DPAD_CENTER) })
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(Modifier.size(76.dp).clip(CircleShape).background(palette.accent), Alignment.Center) {
+                Text("OK", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            PillBtn("Atrás", 112.dp, palette) { onKey(KeyEvent.KEYCODE_BACK) }
+            PillBtn("Inicio", 112.dp, palette) { onKey(KeyEvent.KEYCODE_HOME) }
+        }
     }
 }
 

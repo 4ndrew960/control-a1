@@ -18,6 +18,7 @@ class TvClient(private val host: String, private val context: Context, private v
     @Volatile private var closed = false
     @Volatile private var imeCounter = 0L
     @Volatile private var imeFieldCounter = 0L
+    @Volatile private var imeStatusReceived = false
     @Volatile private var voiceSessionId: Long? = null
     private var voiceReady: CountDownLatch? = null
     @Volatile private var supportedFeatures = 0L
@@ -84,6 +85,7 @@ class TvClient(private val host: String, private val context: Context, private v
                     imeFieldCounter = batch.ints[2] ?: imeFieldCounter
                 }
                 m.blobs.containsKey(22) -> {
+                    imeStatusReceived = true
                     val request = PbReader(m.blobs[22]!!)
                     request.blobs[2]?.let { imeFieldCounter = PbReader(it).ints[1] ?: imeFieldCounter }
                 }
@@ -113,8 +115,17 @@ class TvClient(private val host: String, private val context: Context, private v
 
     fun launch(link: String) = send { msg(90) { str(1, link) } }
 
-    fun text(value: String) {
-        if (value.isBlank()) return
+    fun text(value: String): Boolean {
+        if (value.isBlank()) return false
+        val imeAvailable = (supportedFeatures and FEATURE_IME) != 0L
+        if (imeAvailable && (imeStatusReceived || value.any { keyForCharacter(it) == null })) {
+            sendImeText(value)
+            return true
+        }
+        return sendAsKeyEvents(value)
+    }
+
+    private fun sendImeText(value: String) {
         val length = value.length
         send {
             msg(21) {
@@ -129,6 +140,39 @@ class TvClient(private val host: String, private val context: Context, private v
                     }
                 }
             }
+        }
+    }
+
+    private fun sendAsKeyEvents(value: String): Boolean {
+        val keys = value.map { keyForCharacter(it) ?: return false }
+        keys.forEach { (code, shifted) ->
+            if (shifted) key(KeyEvent.KEYCODE_SHIFT_LEFT, 1)
+            key(code)
+            if (shifted) key(KeyEvent.KEYCODE_SHIFT_LEFT, 2)
+        }
+        return true
+    }
+
+    private fun keyForCharacter(character: Char): Pair<Int, Boolean>? {
+        if (character in 'a'..'z') return (KeyEvent.KEYCODE_A + character.code - 'a'.code) to false
+        if (character in 'A'..'Z') return (KeyEvent.KEYCODE_A + character.code - 'A'.code) to true
+        if (character in '0'..'9') return (KeyEvent.KEYCODE_0 + character.code - '0'.code) to false
+        return when (character) {
+            ' ' -> KeyEvent.KEYCODE_SPACE to false
+            '.' -> KeyEvent.KEYCODE_PERIOD to false
+            ',' -> KeyEvent.KEYCODE_COMMA to false
+            '-' -> KeyEvent.KEYCODE_MINUS to false
+            '_' -> KeyEvent.KEYCODE_MINUS to true
+            '/' -> KeyEvent.KEYCODE_SLASH to false
+            '?' -> KeyEvent.KEYCODE_SLASH to true
+            '@' -> KeyEvent.KEYCODE_AT to false
+            '!' -> KeyEvent.KEYCODE_1 to true
+            ':' -> KeyEvent.KEYCODE_SEMICOLON to true
+            '\'' -> KeyEvent.KEYCODE_APOSTROPHE to false
+            '"' -> KeyEvent.KEYCODE_APOSTROPHE to true
+            '(' -> KeyEvent.KEYCODE_9 to true
+            ')' -> KeyEvent.KEYCODE_0 to true
+            else -> null
         }
     }
 
