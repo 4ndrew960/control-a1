@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -20,11 +21,63 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class RemoteShortcut(val id: String, val label: String, val link: String)
+data class RemoteSection(val id: String, val title: String)
+data class RemotePalette(
+    val id: String,
+    val title: String,
+    val background: Color,
+    val surface: Color,
+    val accent: Color,
+    val foreground: Color,
+    val secondary: Color,
+    val light: Boolean = false
+)
 
 enum class Screen { PICK, CODE, REMOTE }
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("kalley", Context.MODE_PRIVATE)
+    val allSections = listOf(
+        RemoteSection("navigation", "Navegación"),
+        RemoteSection("system", "Atrás e Inicio"),
+        RemoteSection("volume", "Volumen y TV"),
+        RemoteSection("media", "Reproductor"),
+        RemoteSection("shortcuts", "Accesos directos"),
+        RemoteSection("text", "Texto y voz")
+    )
+    val visibleSections = mutableStateListOf<RemoteSection>().apply {
+        val saved = prefs.getString("section_order", null)
+        val ordered = saved?.split(",")?.mapNotNull { id -> allSections.find { it.id == id } }
+        addAll(ordered.orEmpty() + allSections.filter { section -> ordered?.none { it.id == section.id } != false })
+        val hidden = prefs.getStringSet("hidden_sections", emptySet()).orEmpty()
+        removeAll { it.id in hidden }
+    }
+    val palettes = listOf(
+        RemotePalette(
+            "midnight", "Azul noche", Color(0xFFF3F6FB), Color(0xFFFFFFFF), Color(0xFF16345C),
+            Color(0xFF17263C), Color(0xFF607086), light = true
+        ),
+        RemotePalette(
+            "ocean", "Océano", Color(0xFF071A2E), Color(0xFF102A45), Color(0xFF44B5D9),
+            Color.White, Color(0xFFB8C8D8)
+        ),
+        RemotePalette(
+            "violet", "Violeta", Color(0xFF171222), Color(0xFF261B36), Color(0xFFB58BFA),
+            Color.White, Color(0xFFC9BCD9)
+        ),
+        RemotePalette(
+            "forest", "Bosque", Color(0xFF101D19), Color(0xFF1B2B25), Color(0xFF64C49A),
+            Color.White, Color(0xFFB9C9C0)
+        ),
+        RemotePalette(
+            "rose", "Rosa", Color(0xFF25151D), Color(0xFF38202B), Color(0xFFF18AA8),
+            Color.White, Color(0xFFD4C0C8)
+        )
+    )
+    var selectedPalette by mutableStateOf(
+        palettes.find { it.id == prefs.getString("palette", "midnight") } ?: palettes.first()
+    )
+        private set
     val allShortcuts = listOf(
         RemoteShortcut("youtube", "YouTube", "https://www.youtube.com"),
         RemoteShortcut("netflix", "Netflix", "https://www.netflix.com/title"),
@@ -132,6 +185,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             busy = true
             status = "Conectando…"
             try {
+                stopVoice()
                 client?.close()
                 val c = TvClient(host, getApplication()) { connected = false }
                 c.connect()
@@ -149,6 +203,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
+        stopVoice()
         client?.close()
         client = null
         connected = false
@@ -169,6 +224,40 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putStringSet("shortcuts", visibleShortcuts.map { it.id }.toSet()).apply()
     }
 
+    fun toggleSection(section: RemoteSection) {
+        if (visibleSections.any { it.id == section.id }) {
+            visibleSections.removeAll { it.id == section.id }
+        } else {
+            val savedOrder = prefs.getString("section_order", null)?.split(",").orEmpty()
+            val index = savedOrder.indexOf(section.id).takeIf { it >= 0 }?.coerceAtMost(visibleSections.size)
+                ?: visibleSections.size
+            visibleSections.add(index, section)
+        }
+        persistSections()
+    }
+
+    fun moveSection(section: RemoteSection, direction: Int) {
+        val index = visibleSections.indexOfFirst { it.id == section.id }
+        val target = index + direction
+        if (index < 0 || target !in visibleSections.indices) return
+        val item = visibleSections.removeAt(index)
+        visibleSections.add(target, item)
+        persistSections()
+    }
+
+    private fun persistSections() {
+        val hidden = allSections.filter { section -> visibleSections.none { it.id == section.id } }.map { it.id }.toSet()
+        prefs.edit()
+            .putString("section_order", visibleSections.joinToString(",") { it.id })
+            .putStringSet("hidden_sections", hidden)
+            .apply()
+    }
+
+    fun selectPalette(palette: RemotePalette) {
+        selectedPalette = palette
+        prefs.edit().putString("palette", palette.id).apply()
+    }
+
     fun showStatus(message: String) {
         status = message
     }
@@ -187,7 +276,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (minimum <= 0) throw IllegalStateException("No se pudo inicializar el micrófono.")
                 val activeRecorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     8000,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -204,7 +293,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     voiceActive = true
                     status = "Asistente escuchando…"
                 }
-                val buffer = ByteArray(8192)
+                val buffer = ByteArray(20 * 1024)
                 while (currentCoroutineContext().isActive) {
                     val count = activeRecorder.read(buffer, 0, buffer.size)
                     if (count < 0) throw IllegalStateException("No se pudo leer el micrófono ($count).")

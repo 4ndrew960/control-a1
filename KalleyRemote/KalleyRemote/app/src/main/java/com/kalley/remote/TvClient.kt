@@ -18,6 +18,7 @@ class TvClient(private val host: String, private val context: Context, private v
     @Volatile private var closed = false
     @Volatile private var imeCounter = 0L
     @Volatile private var imeFieldCounter = 0L
+    @Volatile private var hasImeFocus = false
     @Volatile private var voiceSessionId: Long? = null
     private var voiceReady: CountDownLatch? = null
     @Volatile private var supportedFeatures = 0L
@@ -32,7 +33,7 @@ class TvClient(private val host: String, private val context: Context, private v
         const val FEATURE_APP_LINK = 1L shl 9
         const val REQUESTED_FEATURES = FEATURE_PING or FEATURE_KEY or FEATURE_IME or
             FEATURE_VOICE or FEATURE_POWER or FEATURE_VOLUME or FEATURE_APP_LINK
-        const val VOICE_CHUNK_SIZE = 8 * 1024
+        const val VOICE_CHUNK_SIZE = 20 * 1024
     }
 
     fun connect() {
@@ -75,16 +76,19 @@ class TvClient(private val host: String, private val context: Context, private v
                 }
                 m.blobs.containsKey(20) -> {
                     val ime = PbReader(m.blobs[20]!!)
+                    hasImeFocus = true
                     ime.blobs[1]?.let { imeCounter = PbReader(it).ints[1] ?: imeCounter }
                     ime.blobs[2]?.let { imeFieldCounter = PbReader(it).ints[1] ?: imeFieldCounter }
                 }
                 m.blobs.containsKey(21) -> {
                     val batch = PbReader(m.blobs[21]!!)
+                    hasImeFocus = true
                     imeCounter = batch.ints[1] ?: imeCounter
                     imeFieldCounter = batch.ints[2] ?: imeFieldCounter
                 }
                 m.blobs.containsKey(22) -> {
                     val request = PbReader(m.blobs[22]!!)
+                    hasImeFocus = true
                     request.blobs[2]?.let { imeFieldCounter = PbReader(it).ints[1] ?: imeFieldCounter }
                 }
                 m.blobs.containsKey(30) -> {
@@ -108,12 +112,17 @@ class TvClient(private val host: String, private val context: Context, private v
         } catch (_: Exception) {}
     }
 
-    fun key(code: Int) = send { msg(10) { varint(1, code.toLong()); varint(2, 3) } }
+    fun key(code: Int, direction: Int = 3) =
+        send { msg(10) { varint(1, code.toLong()); varint(2, direction.toLong()) } }
 
     fun launch(link: String) = send { msg(90) { str(1, link) } }
 
     fun text(value: String) {
         if (value.isBlank()) return
+        if (!hasImeFocus) {
+            sendTextAsKeys(value)
+            return
+        }
         val length = value.length
         send {
             msg(21) {
@@ -128,6 +137,40 @@ class TvClient(private val host: String, private val context: Context, private v
                     }
                 }
             }
+        }
+    }
+
+    private fun sendTextAsKeys(value: String) {
+        value.forEach { char ->
+            val shifted = char.isUpperCase() || char in "!?:_+()#$%&*\""
+            val code = when (char.lowercaseChar()) {
+                in 'a'..'z' -> KeyEvent.KEYCODE_A + (char.lowercaseChar() - 'a')
+                in '0'..'9' -> KeyEvent.KEYCODE_0 + (char - '0')
+                ' ' -> KeyEvent.KEYCODE_SPACE
+                '\n', '\r' -> KeyEvent.KEYCODE_ENTER
+                '.' -> KeyEvent.KEYCODE_PERIOD
+                ',' -> KeyEvent.KEYCODE_COMMA
+                '-' -> KeyEvent.KEYCODE_MINUS
+                '@' -> KeyEvent.KEYCODE_AT
+                '/' -> KeyEvent.KEYCODE_SLASH
+                '!' -> KeyEvent.KEYCODE_1
+                '?' -> KeyEvent.KEYCODE_SLASH
+                ':' -> KeyEvent.KEYCODE_SEMICOLON
+                '_' -> KeyEvent.KEYCODE_MINUS
+                '+' -> KeyEvent.KEYCODE_EQUALS
+                '(' -> KeyEvent.KEYCODE_9
+                ')' -> KeyEvent.KEYCODE_0
+                '#' -> KeyEvent.KEYCODE_3
+                '$' -> KeyEvent.KEYCODE_4
+                '%' -> KeyEvent.KEYCODE_5
+                '&' -> KeyEvent.KEYCODE_7
+                '*' -> KeyEvent.KEYCODE_8
+                '"' -> KeyEvent.KEYCODE_APOSTROPHE
+                else -> return@forEach
+            }
+            if (shifted) key(KeyEvent.KEYCODE_SHIFT_LEFT, 1)
+            key(code)
+            if (shifted) key(KeyEvent.KEYCODE_SHIFT_LEFT, 2)
         }
     }
 
